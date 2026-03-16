@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Marble Studio Pro - Ultra Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #e0e0e0; font-family: 'Segoe UI', sans-serif; }
+        #panel { position: absolute; top: 10px; left: 10px; color: #333; background: rgba(255,255,255,0.9); padding: 15px; border-radius: 12px; box-shadow: 0 8px 32px rgba(0,0,0,0.2); width: 300px; z-index: 100; backdrop-filter: blur(10px); max-height: 90vh; overflow-y: auto; border: 1px solid rgba(255,255,255,0.5); }
+        .section { margin-bottom: 15px; border-bottom: 1px solid #ccc; padding-bottom: 10px; }
+        #inspector { display: none; background: rgba(0,0,0,0.05); padding: 12px; border-radius: 8px; margin-top: 10px; }
+        .control-group { margin: 8px 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        label { font-size: 10px; font-weight: bold; width: 60px; text-transform: uppercase; color: #555; }
+        input[type="range"] { flex-grow: 1; }
+        input[type="number"] { width: 50px; }
+        button { width: 100%; padding: 8px; border-radius: 6px; cursor: pointer; border: none; font-weight: bold; margin-top: 5px; transition: 0.2s; }
+        #btnPlay { background: #00c853; color: white; font-size: 14px; }
+        .btn-add { background: #2196f3; color: white; }
+        .btn-del { background: #f44336; color: white; }
+        .btn-reset { background: #757575; color: white; }
+        .title { color: #1976d2; font-size: 12px; font-weight: bold; display: block; margin-bottom: 10px; text-align: center; }
+    </style>
+</head>
+<body>
+
+    <div id="panel">
+        <div class="section">
+            <h3 style="margin:0; text-align: center;">MARBLE STUDIO PRO</h3>
+            <p style="font-size: 11px; color: #666; text-align: center;">Carga .OBJ o .PLY para colisiones</p>
+            <input type="file" id="fileInput" accept=".obj,.ply" multiple style="font-size: 10px; width: 100%;">
+            <button id="btnPlay" onclick="togglePlay()">INICIAR CARRERA</button>
+            <div style="display: flex; gap: 5px;">
+                <button class="btn-add" onclick="addMarble()">+ CANICA</button>
+                <button class="btn-del" onclick="removeLastMarble()">- CANICA</button>
+            </div>
+            <button class="btn-reset" onclick="resetAll()">REINICIAR POSICIONES</button>
+        </div>
+
+        <div id="inspector">
+            <span class="title" id="objName">EDITOR DE OBJETO</span>
+            <div class="control-group"><label>Color</label><input type="color" id="pColor" style="width:100%"></div>
+            <div class="control-group"><label>Escala</label><input type="range" id="sScale" min="0.1" max="10" step="0.1"><input type="number" id="nScale"></div>
+            <div class="control-group"><label>Eje X</label><input type="range" id="sX" min="-100" max="100" step="0.5"><input type="number" id="nX"></div>
+            <div class="control-group"><label>Eje Y</label><input type="range" id="sY" min="0" max="150" step="0.5"><input type="number" id="nY"></div>
+            <div class="control-group"><label>Eje Z</label><input type="range" id="sZ" min="-100" max="100" step="0.5"><input type="number" id="nZ"></div>
+            <button class="btn-del" onclick="deleteSelected()">ELIMINAR OBJETO</button>
+        </div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { DragControls } from 'three/addons/controls/DragControls.js';
+        import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+        import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+        import * as CANNON from 'https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/+esm';
+
+        // --- INICIALIZACIÓN ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -20, 0) });
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+        camera.position.set(50, 50, 50);
+        const orbit = new OrbitControls(camera, renderer.domElement);
+        orbit.enableDamping = true;
+
+        // Suelo e Iluminación
+        const ground = new THREE.Mesh(new THREE.PlaneGeometry(1000, 1000), new THREE.MeshStandardMaterial({ color: 0xeeeeee }));
+        ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+        const gBody = new CANNON.Body({ mass: 0, shape: new CANNON.Plane() });
+        gBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0); world.addBody(gBody);
+
+        const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(50, 100, 50); sun.castShadow = true;
+        sun.shadow.camera.left = -100; sun.shadow.camera.right = 100; sun.shadow.camera.top = 100; sun.shadow.camera.bottom = -100;
+        scene.add(sun);
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+
+        // --- ESTADO ---
+        let isPlaying = false;
+        let selectedObj = null;
+        const selectableMeshes = [];
+        const marbles = [];
+        const sceneryObjects = [];
+
+        // --- CARGA DE ARCHIVOS ---
+        document.getElementById('fileInput').addEventListener('change', async (e) => {
+            const loaders = { obj: new OBJLoader(), ply: new PLYLoader() };
+            for (let file of e.target.files) {
+                const ext = file.name.split('.').pop().toLowerCase();
+                const reader = new FileReader();
+                
+                reader.onload = (ev) => {
+                    let mesh;
+                    if (ext === 'ply') {
+                        const geo = loaders.ply.parse(ev.target.result);
+                        geo.computeVertexNormals();
+                        mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x888888 }));
+                        addScenery(mesh);
+                    } else if (ext === 'obj') {
+                        const group = loaders.obj.parse(ev.target.result);
+                        group.traverse(child => {
+                            if (child.isMesh) {
+                                // Clonamos geometría para asegurar colisión individual
+                                const m = new THREE.Mesh(child.geometry.clone(), new THREE.MeshStandardMaterial({ color: 0x888888 }));
+                                addScenery(m);
+                            }
+                        });
+                    }
+                };
+                if (ext === 'ply') reader.readAsArrayBuffer(file);
+                else reader.readAsText(file);
+            }
+        });
+
+        function addScenery(mesh) {
+            mesh.castShadow = mesh.receiveShadow = true;
+            mesh.position.y = 5;
+            
+            // Física Trimesh
+            const vertices = mesh.geometry.attributes.position.array;
+            const indices = mesh.geometry.index ? mesh.geometry.index.array : Array.from({length: vertices.length/3}, (_, i) => i);
+            const body = new CANNON.Body({ mass: 0, shape: new CANNON.Trimesh(vertices, indices) });
+            
+            mesh.userData = { body, isMarble: false };
+            body.position.copy(mesh.position);
+            
+            world.addBody(body);
+            scene.add(mesh);
+            selectableMeshes.push(mesh);
+            sceneryObjects.push(mesh);
+            refreshDragControls();
+        }
+
+        // --- GESTIÓN DE CANICAS ---
+        window.addMarble = () => {
+            const radius = 0.8;
+            const mesh = new THREE.Mesh(
+                new THREE.SphereGeometry(radius, 32, 32),
+                new THREE.MeshStandardMaterial({ color: Math.random() * 0xffffff, metalness: 0.5, roughness: 0.2 })
+            );
+            mesh.position.set(Math.random() * 10 - 5, 25, Math.random() * 10 - 5);
+            mesh.castShadow = true;
+
+            const body = new CANNON.Body({ mass: 1, shape: new CANNON.Sphere(radius) });
+            body.type = isPlaying ? CANNON.Body.DYNAMIC : CANNON.Body.KINEMATIC;
+            body.position.copy(mesh.position);
+
+            mesh.userData = { body, isMarble: true, originalPos: mesh.position.clone() };
+            
+            world.addBody(body);
+            scene.add(mesh);
+            selectableMeshes.push(mesh);
+            marbles.push(mesh);
+            refreshDragControls();
+        };
+
+        window.removeLastMarble = () => {
+            if (marbles.length === 0) return;
+            const m = marbles.pop();
+            deleteObject(m);
+        };
+
+        function deleteObject(obj) {
+            if (!obj) return;
+            world.removeBody(obj.userData.body);
+            scene.remove(obj);
+            const idx = selectableMeshes.indexOf(obj);
+            if (idx > -1) selectableMeshes.splice(idx, 1);
+            if (selectedObj === obj) {
+                selectedObj = null;
+                document.getElementById('inspector').style.display = 'none';
+            }
+            refreshDragControls();
+        }
+
+        window.deleteSelected = () => {
+            if (selectedObj) {
+                const mIdx = marbles.indexOf(selectedObj);
+                if (mIdx > -1) marbles.splice(mIdx, 1);
+                deleteObject(selectedObj);
+            }
+        };
+
+        // --- CONTROLES Y UI ---
+        let dragControls;
+        function refreshDragControls() {
+            if (dragControls) dragControls.dispose();
+            dragControls = new DragControls(selectableMeshes, camera, renderer.domElement);
+            dragControls.addEventListener('dragstart', (e) => {
+                orbit.enabled = false;
+                selectedObj = e.object;
+                updateInspector();
+            });
+            dragControls.addEventListener('drag', (e) => {
+                e.object.userData.body.position.copy(e.object.position);
+                e.object.userData.body.quaternion.copy(e.object.quaternion);
+                updateUIValues();
+            });
+            dragControls.addEventListener('dragend', () => orbit.enabled = true);
+        }
+
+        function updateInspector() {
+            document.getElementById('inspector').style.display = 'block';
+            document.getElementById('objName').innerText = selectedObj.userData.isMarble ? "CANICA" : "OBJETO CARGADO";
+            updateUIValues();
+        }
+
+        function updateUIValues() {
+            if (!selectedObj) return;
+            document.getElementById('nX').value = document.getElementById('sX').value = selectedObj.position.x;
+            document.getElementById('nY').value = document.getElementById('sY').value = selectedObj.position.y;
+            document.getElementById('nZ').value = document.getElementById('sZ').value = selectedObj.position.z;
+            document.getElementById('nScale').value = document.getElementById('sScale').value = selectedObj.scale.x;
+            document.getElementById('pColor').value = "#" + selectedObj.material.color.getHexString();
+        }
+
+        // Binds de inputs
+        const updateFromUI = () => {
+            if (!selectedObj) return;
+            selectedObj.position.set(
+                parseFloat(document.getElementById('nX').value),
+                parseFloat(document.getElementById('nY').value),
+                parseFloat(document.getElementById('nZ').value)
+            );
+            const s = parseFloat(document.getElementById('nScale').value);
+            selectedObj.scale.set(s,s,s);
+            selectedObj.material.color.set(document.getElementById('pColor').value);
+            
+            selectedObj.userData.body.position.copy(selectedObj.position);
+            if (selectedObj.userData.isMarble) {
+                selectedObj.userData.body.shapes[0].radius = 0.8 * s;
+            }
+        };
+
+        ['X','Y','Z','Scale'].forEach(id => {
+            document.getElementById('s'+id).oninput = (e) => { document.getElementById('n'+id).value = e.target.value; updateFromUI(); };
+            document.getElementById('n'+id).onchange = updateFromUI;
+        });
+        document.getElementById('pColor').oninput = updateFromUI;
+
+        // --- SIMULACIÓN ---
+        window.togglePlay = () => {
+            isPlaying = !isPlaying;
+            document.getElementById('btnPlay').innerText = isPlaying ? "PAUSAR" : "INICIAR CARRERA";
+            marbles.forEach(m => {
+                m.userData.body.type = isPlaying ? CANNON.Body.DYNAMIC : CANNON.Body.KINEMATIC;
+                if (isPlaying) m.userData.body.wakeUp();
+            });
+        };
+
+        window.resetAll = () => {
+            isPlaying = false;
+            document.getElementById('btnPlay').innerText = "INICIAR CARRERA";
+            marbles.forEach(m => {
+                m.userData.body.type = CANNON.Body.KINEMATIC;
+                m.userData.body.position.copy(m.userData.originalPos);
+                m.userData.body.velocity.set(0,0,0);
+                m.userData.body.angularVelocity.set(0,0,0);
+                m.position.copy(m.userData.originalPos);
+            });
+        };
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (isPlaying) {
+                world.fixedStep();
+                marbles.forEach(m => {
+                    m.position.copy(m.userData.body.position);
+                    m.quaternion.copy(m.userData.body.quaternion);
+                });
+            }
+            orbit.update();
+            renderer.render(scene, camera);
+        }
+
+        refreshDragControls();
+        animate();
+    </script>
+</body>
+</html>
